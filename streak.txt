@@ -1,2 +1,3 @@
 2026-12-25 horizon
 2026-12-26 linden
+2026-12-27 thistle
