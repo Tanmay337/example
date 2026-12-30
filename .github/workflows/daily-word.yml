@@ -1,0 +1,136 @@
+name: Daily Streak Word
+
+on:
+  schedule:
+    # 02:30 UTC = 08:00 AM IST
+    - cron: '30 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: daily-word
+  cancel-in-progress: false
+
+jobs:
+  daily-word:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Append daily word if missing
+        id: update
+        run: |
+          TODAY=$(TZ=Asia/Kolkata date +%F)
+          export TODAY
+
+          if [ -f streak.txt ] && grep -qE "^${TODAY} " streak.txt; then
+            echo "Entry for ${TODAY} already exists in streak.txt; skipping."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import re
+          import secrets
+
+          today = os.environ["TODAY"]
+          streak_path = pathlib.Path("streak.txt")
+
+          content = streak_path.read_text(encoding="utf-8") if streak_path.exists() else ""
+          lines = content.splitlines()
+
+          if any(line.startswith(f"{today} ") for line in lines):
+              print(f"Entry for {today} already exists in streak.txt; skipping.")
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+                  out.write("changed=false\n")
+              raise SystemExit(0)
+
+          used = set()
+          for line in lines:
+              parts = line.strip().split()
+              if len(parts) >= 2:
+                  used.add(parts[1].lower())
+
+          word_pattern = re.compile(r"^[a-z]{4,12}$")
+          candidates = set()
+          for dict_file in ("/usr/share/dict/words", "/usr/share/dict/american-english"):
+              p = pathlib.Path(dict_file)
+              if p.is_file():
+                  with p.open("r", encoding="utf-8", errors="ignore") as f:
+                      for raw in f:
+                          w = raw.strip()
+                          if word_pattern.fullmatch(w) and w not in used:
+                              candidates.add(w)
+                  if candidates:
+                      break
+
+          FALLBACK_WORDS = [
+              "anchor", "archway", "aurora", "autumn", "banyan", "beacon",
+              "bellow", "birch", "blossom", "boulder", "breeze", "bridge",
+              "bronze", "brook", "canopy", "canyon", "cascade", "cedar",
+              "chalet", "cipher", "citron", "clover", "cobalt", "comet",
+              "compass", "copper", "coral", "cosmos", "creek", "crest",
+              "crimson", "crystal", "cypress", "dahlia", "dawn", "delta",
+              "desert", "drift", "ember", "emerald", "estuary", "fable",
+              "feather", "fennel", "fern", "fjord", "flame", "flora",
+              "forest", "fossil", "frost", "garden", "garnet", "geyser",
+              "glacier", "glade", "granite", "grove", "harvest", "haven",
+              "hazel", "heather", "hollow", "indigo", "island", "ivory",
+              "jasper", "juniper", "kelp", "kernel", "lagoon", "lantern",
+              "larch", "laurel", "lichen", "lilac", "lotus", "lunar",
+              "magnet", "maple", "marble", "meadow", "mesa", "mineral",
+              "mirror", "misty", "monarch", "mossy", "nebula", "nectar",
+              "nimbus", "north", "oakwood", "obsidian", "ocean", "ochre",
+              "olive", "onyx", "opal", "orbit", "orchid", "origin",
+              "osprey", "pebble", "petal", "pinecone", "planet", "plume",
+              "poplar", "prairie", "prism", "quartz", "quill", "radiant",
+              "raven", "reed", "ridge", "ripple", "river", "rowan",
+              "saffron", "sage", "salmon", "sandbar", "sapphire", "sequoia",
+              "shadow", "shell", "shingle", "sierra", "silver", "slate",
+              "solstice", "sorrel", "spark", "spruce", "starlight", "stone",
+              "stream", "summit", "sunrise", "sunset", "sylvan", "tamarack",
+              "tempest", "terra", "thicket", "timber", "topaz", "trail",
+              "tundra", "umber", "valley", "velvet", "verge", "vernal",
+              "vessel", "violet", "voyage", "walnut", "wave", "willow",
+              "windfall", "winter", "yarrow", "zenith", "zephyr",
+          ]
+
+          if not candidates:
+              candidates = {w for w in FALLBACK_WORDS if word_pattern.fullmatch(w) and w not in used}
+
+          if not candidates:
+              raise RuntimeError("No unused words available to append.")
+
+          word = secrets.choice(sorted(candidates))
+
+          if content and not content.endswith("\n"):
+              content += "\n"
+          content += f"{today} {word}\n"
+          with streak_path.open("w", encoding="utf-8", newline="\n") as f:
+              f.write(content)
+
+          print(f"Appended: {today} {word}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write("changed=true\n")
+              out.write(f"today={today}\n")
+              out.write(f"word={word}\n")
+          PY
+
+      - name: Commit and push daily word
+        if: steps.update.outputs.changed == 'true'
+        env:
+          TODAY: ${{ steps.update.outputs.today }}
+          WORD: ${{ steps.update.outputs.word }}
+        run: |
+          git config user.name "Tanmay Gupta"
+          git config user.email "102276098+Tanmay337@users.noreply.github.com"
+          git add streak.txt
+          git commit -m "Daily word: ${WORD} (${TODAY})"
+          git push origin main
